@@ -1,0 +1,356 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================
+// AUTH MODULE - OAuth2 Client Credentials
+// ============================================================
+
+enum ClientStatus {
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+enum ClientType {
+  GOVERNMENT      // Portal/App Detran (cliente governo)
+  CREDENTIALED    // Credenciados (estampador/fornecedor/fabricante)
+  ADMIN           // Painel admin (Detran/SEFAZ/TCDF)
+}
+
+model Client {
+  id            String       @id @default(uuid())
+  clientId      String       @unique @db.VarChar(100)
+  secretHash    String       @db.VarChar(255)
+  name          String       @db.VarChar(255)
+  description   String?      @db.Text
+  type          ClientType
+  status        ClientStatus @default(ACTIVE)
+  scopes        String[]     @db.VarChar(100)
+
+  // Metadata
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  createdBy     String?      @db.VarChar(100)
+  updatedBy     String?      @db.VarChar(100)
+
+  // Audit
+  lastUsedAt    DateTime?
+
+  // Relations
+  company       Company?
+
+  @@map("clients")
+  @@index([status])
+  @@index([type])
+}
+
+// ============================================================
+// AUTH MODULE - User Authentication
+// ============================================================
+
+enum UserRole {
+  ADMIN           // Administrador completo (Detran/SEFAZ/TCDF) - acessa tudo
+  OPERATOR        // Operador (consulta/acompanhamento) - acessa tudo
+  AUDITOR         // Auditor (somente leitura + relatórios) - acessa tudo
+  COMPANY_USER    // Usuário de empresa - acessa apenas sua própria empresa
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+model User {
+  id            String       @id @default(uuid())
+  email         String       @unique @db.VarChar(255)
+  passwordHash  String       @db.VarChar(255)
+  name          String       @db.VarChar(255)
+  role          UserRole
+  status        UserStatus   @default(ACTIVE)
+
+  // Company relationship (for COMPANY_USER role)
+  companyId     String?
+  company       Company?     @relation(fields: [companyId], references: [id])
+
+  // Metadata
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  createdBy     String?      @db.VarChar(100)
+  updatedBy     String?      @db.VarChar(100)
+
+  // Audit
+  lastLoginAt   DateTime?
+
+  @@map("users")
+  @@index([email])
+  @@index([status])
+  @@index([role])
+  @@index([companyId])
+}
+
+// ============================================================
+// CREDENCIAMENTO MODULE - Companies
+// ============================================================
+
+enum CompanyStatus {
+  PENDING         // Aguardando aprovação do Detran
+  ACTIVE          // Ativa e operando normalmente
+  SUSPENDED       // Suspensa temporariamente (pode ser reativada)
+  REVOKED         // Credenciamento revogado permanentemente
+}
+
+enum CompanyType {
+  STAMPER         // Empresa estampadora credenciada (realiza emplacamento)
+  SUPPLIER        // Fornecedor de blanks/insumos (fornece materiais)
+  MANUFACTURER    // Fabricante de placas (produz as placas)
+}
+
+model Company {
+  id                String        @id @default(uuid())
+  cnpj              String        @unique @db.VarChar(14)
+  legalName         String        @db.VarChar(255)        // Razão Social
+  tradeName         String?       @db.VarChar(255)        // Nome Fantasia
+  stateRegistration String?       @db.VarChar(50)         // Inscrição Estadual
+
+  // Tipo e Status
+  type              CompanyType
+  status            CompanyStatus @default(PENDING)
+
+  // Endereço
+  postalCode        String?       @db.VarChar(8)
+  street            String?       @db.VarChar(255)
+  number            String?       @db.VarChar(20)
+  complement        String?       @db.VarChar(100)
+  neighborhood      String?       @db.VarChar(100)
+  city              String?       @db.VarChar(100)
+  state             String?       @db.VarChar(2)
+
+  // Geolocalização
+  latitude          Decimal?      @db.Decimal(10, 8)     // Latitude da sede
+  longitude         Decimal?      @db.Decimal(11, 8)     // Longitude da sede
+
+  // Contato
+  phone             String?       @db.VarChar(20)
+  email             String?       @db.VarChar(255)
+  responsiblePerson String?       @db.VarChar(255)        // Nome do responsável legal
+
+  // Alocação (para estampadores)
+  weight            Int?          @default(1)             // Peso na distribuição randômica de ordens
+
+  // Documentos e certificações
+  // Exemplo: [{type: "CNPJ", url: "s3://...", hash: "sha256...", uploadedAt: "2024-01-01"}]
+  documents         Json?
+
+  // OAuth2 Client associado (opcional)
+  clientId          String?       @unique
+  client            Client?       @relation(fields: [clientId], references: [id])
+
+  // Relations
+  users             User[]                                      // Usuários que pertencem a esta empresa
+  orders            Order[]                                     // Ordens alocadas para esta empresa
+
+  // Metadata
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  createdBy         String?       @db.VarChar(100)        // ID do usuário que criou
+  updatedBy         String?       @db.VarChar(100)        // ID do usuário que atualizou
+
+  // Audit (histórico de mudanças de status)
+  approvedAt        DateTime?                             // Quando foi aprovada
+  approvedBy        String?       @db.VarChar(100)        // Quem aprovou
+  suspendedAt       DateTime?                             // Quando foi suspensa
+  suspendedBy       String?       @db.VarChar(100)        // Quem suspendeu
+  revokedAt         DateTime?                             // Quando foi revogada
+  revokedBy         String?       @db.VarChar(100)        // Quem revogou
+
+  @@map("companies")
+  @@index([cnpj])
+  @@index([status])
+  @@index([type])
+}
+
+// ============================================================
+// ORDERS MODULE - Core
+// ============================================================
+
+enum OrderStatus {
+  PENDING           // Ordem criada, aguardando alocação
+  ASSIGNED          // Alocada para estampador (após sorteio)
+  IN_PROGRESS       // Estampador iniciou execução
+  AWAITING_PAYMENT  // Aguardando confirmação de pagamento
+  PAID              // Pagamento confirmado
+  VALIDATING        // Em validação (BIN, geo, evidências)
+  VALIDATION_FAILED // Validação falhou
+  COMPLETED         // Emplacamento concluído + CRLV-e liberado
+  CANCELLED         // Ordem cancelada
+}
+
+enum OrderType {
+  NEW               // Novo emplacamento (veículo 0km)
+  REPLACEMENT       // Substituição de placa (danificada/roubada)
+  SECOND_COPY       // Segunda via de placa
+  TRANSFER          // Transferência de propriedade
+}
+
+model Order {
+  id                String      @id @default(uuid())
+
+  // Idempotência (múltiplas estratégias)
+  externalRequestId String?     @unique @db.VarChar(255)     // ID externo do sistema solicitante
+  idempotencyKey    String?     @unique @db.VarChar(255)     // Header Idempotency-Key
+  dedupKey          String?     @db.VarChar(255)             // Fingerprint calculado (chassi+tipo+janela)
+
+  // Tipo e Status
+  type              OrderType
+  status            OrderStatus @default(PENDING)
+
+  // Veículo
+  chassisNumber     String      @db.VarChar(17)              // Número do chassi (VIN)
+  renavam           String?     @db.VarChar(11)              // RENAVAM
+  vehicleBrand      String?     @db.VarChar(100)             // Marca do veículo
+  vehicleModel      String?     @db.VarChar(100)             // Modelo do veículo
+  vehicleYear       Int?                                     // Ano de fabricação
+  vehicleColor      String?     @db.VarChar(50)              // Cor do veículo
+
+  // Placa (se já houver - para substituição/segunda via)
+  currentPlate      String?     @db.VarChar(7)               // Placa atual (formato Mercosul)
+
+  // Proprietário
+  ownerName         String      @db.VarChar(255)             // Nome do proprietário
+  ownerDocument     String      @db.VarChar(14)              // CPF/CNPJ do proprietário
+  ownerEmail        String?     @db.VarChar(255)             // Email do proprietário
+  ownerPhone        String?     @db.VarChar(20)              // Telefone do proprietário
+
+  // Alocação (preenchido após sorteio RWA)
+  companyId         String?                                  // Estampador alocado
+  company           Company?    @relation(fields: [companyId], references: [id])
+  allocationSeed    String?     @db.VarChar(255)             // Seed público usado no sorteio
+  allocationWeight  Int?                                     // Peso usado na alocação
+  allocatedAt       DateTime?                                // Quando foi alocada
+
+  // Pagamento
+  paymentIntentId   String?     @unique @db.VarChar(255)     // ID do intent de pagamento
+  paymentAmount     Decimal?    @db.Decimal(10, 2)           // Valor total
+  paidAt            DateTime?                                // Quando foi pago
+
+  // Validação
+  validatedAt       DateTime?                                // Quando foi validada
+  validationNotes   String?     @db.Text                     // Observações da validação
+
+  // CRLV-e
+  crlveDocumentId   String?     @db.VarChar(255)             // ID do documento CRLV-e gerado
+  crlveIssuedAt     DateTime?                                // Quando o CRLV-e foi emitido
+
+  // Histórico de estados (state machine)
+  stateHistory      Json?                                    // Array de {status, timestamp, changedBy, notes}
+
+  // Metadata
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  createdBy         String?     @db.VarChar(100)             // ID do usuário/sistema que criou
+  updatedBy         String?     @db.VarChar(100)             // ID do usuário que atualizou
+
+  // Cancelamento
+  cancelledAt       DateTime?                                // Quando foi cancelada
+  cancelledBy       String?     @db.VarChar(100)             // Quem cancelou
+  cancellationReason String?    @db.Text                     // Motivo do cancelamento
+
+  @@map("orders")
+  @@index([externalRequestId])
+  @@index([idempotencyKey])
+  @@index([dedupKey])
+  @@index([chassisNumber])
+  @@index([status])
+  @@index([type])
+  @@index([companyId])
+  @@index([createdAt])
+}
+
+// ============================================================
+// OUTBOX PATTERN - Event Publishing
+// ============================================================
+
+enum OutboxStatus {
+  PENDING         // Evento aguardando publicação
+  SENT            // Evento publicado com sucesso
+  FAILED          // Falha na publicação (será retentado)
+}
+
+model OutboxEvent {
+  id            String       @id @default(uuid())
+  eventId       String       @unique @db.VarChar(255)       // ID único do evento (UUID)
+  eventType     String       @db.VarChar(100)               // Tipo do evento (ORDER_CREATED, PAYMENT_CONFIRMED, etc)
+
+  aggregateId   String       @db.VarChar(255)               // ID da entidade principal (ex: orderId)
+  aggregateType String       @db.VarChar(100)               // Tipo da entidade (ORDER, PAYMENT, etc)
+
+  payload       Json                                         // Dados completos do evento (envelope)
+  status        OutboxStatus @default(PENDING)
+
+  createdAt     DateTime     @default(now())                // Quando o evento foi criado
+  sentAt        DateTime?                                   // Quando foi publicado no Pub/Sub
+  retries       Int          @default(0)                    // Número de tentativas de publicação
+  lastError     String?      @db.Text                       // Última mensagem de erro
+
+  @@map("outbox_events")
+  @@index([status])
+  @@index([createdAt])
+  @@index([eventType])
+  @@index([aggregateId])
+}
+
+// ============================================================
+// AUDIT MODULE - Blockchain Ledger
+// ============================================================
+
+model AuditLedger {
+  id            String   @id @default(uuid())
+  eventId       String   @unique @db.VarChar(255)       // ID único do evento (mesmo do Outbox/Pub/Sub)
+  eventType     String   @db.VarChar(100)               // Tipo do evento
+
+  aggregateId   String   @db.VarChar(255)               // ID da entidade
+  aggregateType String   @db.VarChar(100)               // Tipo da entidade
+
+  eventData     Json                                     // Dados do evento (snapshot completo)
+
+  // Blockchain chain
+  eventHash     String   @db.VarChar(64)                // SHA-256 do eventData
+  previousHash  String?  @db.VarChar(64)                // Hash do bloco anterior (null para genesis block)
+  blockHash     String   @db.VarChar(64)                // SHA-256(eventHash + previousHash)
+  blockNumber   BigInt                                   // Sequência incremental global
+
+  occurredAt    DateTime                                // Quando o evento ocorreu
+  recordedAt    DateTime @default(now())                // Quando foi gravado no ledger
+
+  @@map("audit_ledger")
+  @@index([eventId])
+  @@index([eventType])
+  @@index([aggregateId])
+  @@index([blockNumber])
+  @@index([occurredAt])
+}
+
+model AuditCheckpoint {
+  id              String   @id @default(uuid())
+  checkpointDate  DateTime @unique                      // Data do checkpoint (dia completo)
+
+  startBlockNumber BigInt                               // Primeiro bloco do dia
+  endBlockNumber   BigInt                               // Último bloco do dia
+  totalBlocks      Int                                  // Total de blocos no dia
+
+  rootHash         String  @db.VarChar(64)              // Hash raiz do dia (SHA-256 de todos os blockHash)
+
+  createdAt        DateTime @default(now())
+
+  @@map("audit_checkpoints")
+  @@index([checkpointDate])
+}

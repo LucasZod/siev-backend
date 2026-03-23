@@ -1,0 +1,51 @@
+### OAuth Token - Government Client
+POST http://localhost:3000/oauth/token
+Content-Type: application/json
+
+{
+  "grant_type": "client_credentials",
+  "client_id": "detran-portal",
+  "client_secret": "secret123"
+}
+
+###
+
+### OAuth Token - Credentialed Client (Estampador)
+POST http://localhost:3000/oauth/token
+Content-Type: application/json
+
+{
+  "grant_type": "client_credentials",
+  "client_id": "estampador-001",
+  "client_secret": "secret123"
+}
+
+###
+
+### OAuth Token - Admin Client
+POST http://localhost:3000/oauth/token
+Content-Type: application/json
+
+{
+  "grant_type": "client_credentials",
+  "client_id": "admin-panel",
+  "client_secret": "secret123"
+}
+
+###
+
+### Test Protected Endpoint (usando o token acima)
+GET http://localhost:3000
+Authorization: Bearer {{access_token}}
+
+###
+
+### OAuth Token - Invalid Credentials (should fail)
+POST http://localhost:3000/oauth/token
+Content-Type: application/json
+
+{
+  "grant_type": "client_credentials",
+  "client_id": "detran-portal",
+  "client_secret": "wrong-secret"
+}
